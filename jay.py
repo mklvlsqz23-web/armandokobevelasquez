@@ -13,6 +13,26 @@ Termux: cd ~ && pkg install python -y
 Run:    python bot.py
 """
 
+# ---------- Render keep-alive web server (required for free plan) ----------
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class _HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"ok")
+    def log_message(self, *args):
+        pass
+
+def _start_health_server():
+    try:
+        port = int(os.environ.get("PORT", "8080"))
+        HTTPServer(("0.0.0.0", port), _HealthHandler).serve_forever()
+    except Exception as e:
+        log.warning(f"health server: {e}")
+# ---------------------------------------------------------------------------
+
 import os
 import re
 import html
