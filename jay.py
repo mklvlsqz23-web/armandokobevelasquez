@@ -1,49 +1,33 @@
 """
-🚀 Fake Mail Checker Bot — FINAL
+🚀 Fake Mail Checker Bot — FINAL (Termux 24/7 edition, port 25)
   • 🔍 NORMAL + 📦 BULK email checks (hi2.in / telegmail.com)
-  • 🔒 Force-join channels required: @Mirtorrez + @Mizzivouhch
-  • 🛡️ WHITELIST with EXPIRY — admin adds approved users from Telegram,
-    picks how long access lasts; expired users auto-lose access
-  • 🎁 Referrals (points), 🏆 Leaderboard, 📊 Status
-  • 👑 Admin panel: whitelist add/remove/list/mode, ban/unban, broadcast, stats
-  • ❌ No tokens / credits / daily bonus / coupons
+  • 🔒 Force-join channels: @Mirtorrez + @Mizzivouhch
+  • 🛡️ WHITELIST with EXPIRY
+  • 🎁 Referrals, 🏆 Leaderboard, 📊 Status
+  • 👑 ADMIN PANEL — fixed to work reliably from the admin chat ID:
+      – /panel works inside any admin flow (commands checked first)
+      – /panel always clears a stuck state
+      – non-admin /panel gets a visible reply
+      – /id shows your chat ID for verification
+      – admins get a startup notification
 
-Termux: cd ~ && pkg install python -y
-        pip install -U "aiogram>=3.4" dnspython python-dotenv
-Run:    python bot.py
+Termux:
+  pkg update -y && pkg install python -y
+  pip install -U "aiogram>=3.4" dnspython python-dotenv
+Run:
+  cd ~ && python jay.py
 """
-
-# ---------- Render keep-alive web server (required for free plan) ----------
-import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
-
-class _HealthHandler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b"ok")
-    def log_message(self, *args):
-        pass
-
-def _start_health_server():
-    try:
-        port = int(os.environ.get("PORT", "8080"))
-        HTTPServer(("0.0.0.0", port), _HealthHandler).serve_forever()
-    except Exception as e:
-        log.warning(f"health server: {e}")
-# ---------------------------------------------------------------------------
 
 import os
 import re
 import html
 import asyncio
 import logging
-import secrets
 import time
-from contextlib import contextmanager
 
 # ============================ VERSION CHECK ============================
 import aiogram
+
 try:
     _ver = tuple(int(p) for p in aiogram.__version__.split(".")[:2])
 except Exception:
@@ -60,15 +44,19 @@ try:
 except ImportError:
     pass
 
-BOT_TOKEN = os.getenv("BOT_TOKEN", "PUT_YOUR_NEW_TOKEN_HERE")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "PUT_YOUR_TOKEN_HERE")
 ADMIN_BOT_TOKEN = os.getenv("ADMIN_BOT_TOKEN", BOT_TOKEN)
-try:
-    ADMIN_IDS = [int(x) for x in os.getenv("ADMIN_IDS", "9266828170").split(",") if x.strip()]
-except ValueError:
-    ADMIN_IDS = []
+
+# ⚠️ ADMIN IDs — send /id to the bot to see your chat ID.
+# If /id shows a different number, CHANGE IT HERE:
+ADMIN_IDS = [int(x) for x in os.getenv(
+    "ADMIN_IDS", "9266828170").replace(" ", "").split(",") if x.strip()]
+# hard fallback so the panel ALWAYS has an owner
+if not ADMIN_IDS:
+    ADMIN_IDS = [9266828170]
 
 if not BOT_TOKEN or ":" not in BOT_TOKEN:
-    raise SystemExit("❌ BOT_TOKEN is missing/invalid! Set it in .env or in code.")
+    raise SystemExit("❌ BOT_TOKEN is missing/invalid! Set it above or in .env")
 
 CHANNEL = "@Mirtorrez"
 DEVELOPER = "@Mirtorrez"
@@ -79,7 +67,7 @@ RATE_LIMIT_SECONDS = 2
 DB_PATH = "bot.db"
 
 FORCE_JOIN = True
-REQUIRED_CHANNELS = ["@Mirtorrez", "@Mizzivouhch"]   # 🔒 both required
+REQUIRED_CHANNELS = ["@Mirtorrez", "@Mizzivouhch"]
 
 # 🔒 WHITELIST — when True, ONLY whitelisted users + admins can use the bot
 WHITELIST_MODE = True
@@ -90,13 +78,12 @@ KNOWN_MX = {
     "telegmail.com": "mx.telegmail.com",
 }
 
-MX_PORTS = [25]
+MX_PORTS = [25]           # Termux / home Wi-Fi — port 25 works ✅
 SMTP_TIMEOUT = 8
 SMTP_HELO = "mx.checker.in"
 MX_CACHE_TTL = 3600
 CHECK_CONCURRENCY = 8
 
-# Verified against real hi2.in server responses ✅
 TXT_TAKEN = ("blocked by the fakemail user", "blocked by the user",
              "user blocked", "address blocked")
 TXT_EXISTS = ("does not exist", "deleted his telegram", "no such user",
@@ -108,6 +95,7 @@ SMTP_DEBUG = False
 # ========================== DATABASE ============================
 import sqlite3
 import threading
+from contextlib import contextmanager
 from datetime import datetime, date, timedelta
 
 _DB_LOCK = threading.Lock()
@@ -149,7 +137,6 @@ def init_db():
         db.execute("""CREATE TABLE IF NOT EXISTS daily_points (
                 user_id INTEGER, day TEXT, points INTEGER DEFAULT 0,
                 PRIMARY KEY (user_id, day))""")
-        # 🛡️ WHITELIST with expiry
         db.execute("""
             CREATE TABLE IF NOT EXISTS whitelist (
                 user_id INTEGER PRIMARY KEY,
@@ -276,7 +263,6 @@ def clear_cache():
 
 # ==================== WHITELIST DB FUNCTIONS ====================
 def wl_add(user_id, username, first_name, added_by, expires_at):
-    """expires_at = ISO string or None (permanent)."""
     with _db() as db:
         try:
             db.execute(
@@ -296,20 +282,18 @@ def wl_remove(user_id):
 
 
 def wl_is_allowed(user_id):
-    """True if whitelisted AND not expired. Auto-deletes expired rows."""
     with _db() as db:
         row = db.execute("SELECT expires_at FROM whitelist WHERE user_id=?",
                          (user_id,)).fetchone()
         if not row:
             return False
         if row[0] is None:
-            return True                      # permanent access
+            return True
         try:
             if datetime.utcnow() < datetime.fromisoformat(row[0]):
                 return True
         except Exception:
             return False
-        # expired → clean up
         db.execute("DELETE FROM whitelist WHERE user_id=?", (user_id,))
         return False
 
@@ -327,8 +311,6 @@ def wl_list(limit=25):
 
 
 def wl_cleanup_expired():
-    """Remove all expired rows. Returns count removed."""
-    now = datetime.utcnow().isoformat()
     removed = 0
     with _db() as db:
         rows = db.execute("SELECT user_id, expires_at FROM whitelist").fetchall()
@@ -344,7 +326,6 @@ def wl_cleanup_expired():
 
 
 def fmt_remaining(expires_at):
-    """Human-readable remaining time."""
     if expires_at is None:
         return "♾️ permanent"
     try:
@@ -371,7 +352,7 @@ try:
     try:
         _resolver = dns.resolver.Resolver(configure=True)
     except Exception:
-        _resolver = dns.resolver.Resolver(configure=False)   # Termux fix
+        _resolver = dns.resolver.Resolver(configure=False)
     _resolver.nameservers = ["8.8.8.8", "1.1.1.1", "8.8.4.4"]
     _resolver.timeout = 4
     _resolver.lifetime = 4
@@ -543,9 +524,9 @@ class States(StatesGroup):
     ban_duration = State()
     unban_id = State()
     broadcast_msg = State()
-    wl_add_id = State()      # waiting for the user ID to add
-    wl_add_dur = State()     # waiting for the expiry duration
-    wl_remove = State()     # waiting for the user ID to remove
+    wl_add_id = State()
+    wl_add_dur = State()
+    wl_remove = State()
 
 
 # ---------------------------- DESIGN -----------------------------
@@ -635,7 +616,7 @@ async def animate_check(msg: Message, email: str):
 
 async def animate_bulk(msg: Message, total: int):
     try:
-        step = max(1, total // 10)
+        step = max(1, total // 50)
         i = 0
         while True:
             done = min(i * step, total)
@@ -668,6 +649,9 @@ async def check_ban(msg: Message):
         return False
     banned, until = is_banned(msg.from_user.id)
     if banned:
+        if msg.from_user.id in ADMIN_IDS:
+            unban_user(msg.from_user.id)
+            return False
         try:
             dt = datetime.fromisoformat(until)
             await msg.answer(
@@ -748,32 +732,23 @@ async def global_errors_handler(event: ErrorEvent):
     return True
 
 
-# --------------------------- CALLBACKS ---------------------------
-@dp.callback_query(F.data == "joined_check")
-async def joined_check_cb(cb: CallbackQuery):
-    ok = await check_force_join(cb.from_user.id)
-    if ok:
-        try:
-            await cb.message.delete()
-        except Exception:
-            pass
-        await cb.message.answer("🎉 <b>Verified!</b> Use /start to continue.",
-                                 parse_mode="HTML", reply_markup=main_menu())
-        await cb.answer("✅ Verified")
-    else:
-        await cb.answer("❌ Join ALL the channels first!", show_alert=True)
-
-
+# =================================================================
+#  ⭐ COMMANDS REGISTERED FIRST — so /panel etc. work in ANY state
+# =================================================================
 @dp.message(CommandStart())
 async def start_cmd(msg: Message, state: FSMContext):
-    if await check_ban(msg):
-        return
-    if not await check_whitelist(msg):
-        return
     await state.clear()
+    is_admin = msg.from_user.id in ADMIN_IDS
+    if not is_admin:
+        if await check_ban(msg):
+            return
+        if not await check_whitelist(msg):
+            return
 
     uid = msg.from_user.id
-    if not await check_force_join(uid):
+    if is_admin or await check_force_join(uid):
+        pass
+    else:
         await force_join_msg(msg)
         return
 
@@ -809,15 +784,80 @@ async def start_cmd(msg: Message, state: FSMContext):
         f"✅ Check if an address is FREE or TAKEN\n"
         f"📦 Bulk check up to 10 emails at once\n"
         f"🎁 Invite friends &amp; climb the leaderboard\n\n"
-        f"{LINE}\n"
+        + (f"👑 <b>You are an ADMIN</b> — use /panel\n{LINE}\n" if is_admin else "")
+        + f"{LINE}\n"
         f"👇 <i>Choose from the menu below</i>",
         parse_mode="HTML", reply_markup=main_menu())
+
+
+@dp.message(Command("id"))
+async def id_cmd(msg: Message):
+    """Shows chat ID — use this to verify your admin chat ID."""
+    you = "👑 YES — you are an ADMIN" if msg.from_user.id in ADMIN_IDS \
+        else "⛔ no (you are NOT an admin)"
+    await msg.answer(
+        f"🆔 <b>YOUR CHAT ID</b>\n{LINE}\n"
+        f"🆔 <code>{msg.from_user.id}</code>\n"
+        f"👑 Admin: {you}\n{LINE}\n"
+        f"⚙️ Admin IDs configured: <code>{ADMIN_IDS}</code>",
+        parse_mode="HTML")
 
 
 @dp.message(Command("cancel"))
 async def cancel_cmd(msg: Message, state: FSMContext):
     await state.clear()
     await msg.answer("❌ <b>Cancelled.</b>", parse_mode="HTML", reply_markup=main_menu())
+
+
+@dp.message(Command("panel"))
+async def panel_cmd(msg: Message, state: FSMContext):
+    # ⭐ ALWAYS clear any stuck state first, then show the panel
+    await state.clear()
+
+    if msg.from_user.id not in ADMIN_IDS:
+        # visible reply instead of silence, so ID problems are obvious
+        await msg.answer(
+            f"⛔ <b>ACCESS DENIED</b>\n{LINE}\n"
+            f"👑 Admins only.\n"
+            f"🆔 Your chat ID: <code>{msg.from_user.id}</code>\n"
+            f"⚙️ Configured admins: <code>{ADMIN_IDS}</code>\n"
+            f"(send /id to check)",
+            parse_mode="HTML")
+        log.info(f"Non-admin {msg.from_user.id} tried /panel")
+        return
+
+    removed = wl_cleanup_expired()
+    users, checks, avail, taken, banned = get_stats()
+    wl = wl_count()
+    mode = "🔒 ON — invite only" if WHITELIST_MODE else "🌐 OFF — public"
+    extra = f"\n🧹 Auto-removed <b>{removed}</b> expired whitelist entry(ies)" if removed else ""
+    await msg.answer(
+        f"👑 <b>ADMIN PANEL</b>\n{LINE}\n"
+        f"👤 Admin: {esc(msg.from_user.first_name)} (<code>{msg.from_user.id}</code>)\n{LINE}\n"
+        f"👥 Users: <b>{users}</b>\n"
+        f"🛡️ Whitelist: <b>{wl}</b> user(s) · {mode}\n"
+        f"📨 Checks: <b>{checks}</b>\n"
+        f"✅ Available: <b>{avail}</b>\n"
+        f"❌ Taken: <b>{taken}</b>\n"
+        f"🚫 Banned: <b>{banned}</b>{extra}\n{LINE}\n"
+        f"👇 Choose an action:", parse_mode="HTML",
+        reply_markup=admin_panel_kb(WHITELIST_MODE))
+
+
+# --------------------------- CALLBACKS ---------------------------
+@dp.callback_query(F.data == "joined_check")
+async def joined_check_cb(cb: CallbackQuery):
+    ok = await check_force_join(cb.from_user.id)
+    if ok:
+        try:
+            await cb.message.delete()
+        except Exception:
+            pass
+        await cb.message.answer("🎉 <b>Verified!</b> Use /start to continue.",
+                                 parse_mode="HTML", reply_markup=main_menu())
+        await cb.answer("✅ Verified")
+    else:
+        await cb.answer("❌ Join ALL the channels first!", show_alert=True)
 
 
 # --------------------------- NORMAL CHECK ---------------------------
@@ -951,7 +991,8 @@ async def bulk_run(msg: Message, state: FSMContext):
 
 # ----------------------------- STATUS -----------------------------
 @dp.message(F.text == "📊 STATUS")
-async def status_cmd(msg: Message):
+async def status_cmd(msg: Message, state: FSMContext):
+    await state.clear()
     if await check_ban(msg):
         return
     if not await check_whitelist(msg):
@@ -961,7 +1002,6 @@ async def status_cmd(msg: Message):
         await msg.answer("Please use /start first.")
         return
 
-    # columns: id, username, first_name, total, avail, taken, refs,...
     _, username, first_name, total, avail, taken, refs, *_ = user
 
     if total >= 500: rank = "👑 Legend"
@@ -983,7 +1023,8 @@ async def status_cmd(msg: Message):
 
 # --------------------------- LEADERBOARD ---------------------------
 @dp.message(F.text == "🏆 LEADERBOARD")
-async def lb_cmd(msg: Message):
+async def lb_cmd(msg: Message, state: FSMContext):
+    await state.clear()
     if await check_ban(msg):
         return
     if not await check_whitelist(msg):
@@ -1028,7 +1069,8 @@ async def lb_show(cb: CallbackQuery):
 
 # ---------------------------- REFER ----------------------------
 @dp.message(F.text == "🎁 REFER & EARN")
-async def refer_cmd(msg: Message):
+async def refer_cmd(msg: Message, state: FSMContext):
+    await state.clear()
     if await check_ban(msg):
         return
     if not await check_whitelist(msg):
@@ -1048,7 +1090,8 @@ async def refer_cmd(msg: Message):
 
 # ----------------------------- HELP -----------------------------
 @dp.message(F.text == "❓ HELP")
-async def help_cmd(msg: Message):
+async def help_cmd(msg: Message, state: FSMContext):
+    await state.clear()
     if await check_ban(msg):
         return
     if not await check_whitelist(msg):
@@ -1107,28 +1150,7 @@ async def contact_send(msg: Message, state: FSMContext):
                          reply_markup=main_menu())
 
 
-# ============================ ADMIN ============================
-@dp.message(Command("panel"))
-async def panel_cmd(msg: Message):
-    if msg.from_user.id not in ADMIN_IDS:
-        return
-    removed = wl_cleanup_expired()
-    users, checks, avail, taken, banned = get_stats()
-    wl = wl_count()
-    mode = "🔒 ON — invite only" if WHITELIST_MODE else "🌐 OFF — public"
-    extra = f"\n🧹 Auto-removed <b>{removed}</b> expired whitelist entry(ies)" if removed else ""
-    await msg.answer(
-        f"👑 <b>ADMIN PANEL</b>\n{LINE}\n"
-        f"👥 Users: <b>{users}</b>\n"
-        f"🛡️ Whitelist: <b>{wl}</b> user(s) · {mode}\n"
-        f"📨 Checks: <b>{checks}</b>\n"
-        f"✅ Available: <b>{avail}</b>\n"
-        f"❌ Taken: <b>{taken}</b>\n"
-        f"🚫 Banned: <b>{banned}</b>{extra}\n{LINE}\n"
-        f"👇 Choose an action:", parse_mode="HTML",
-        reply_markup=admin_panel_kb(WHITELIST_MODE))
-
-
+# ================= ADMIN PANEL CALLBACKS =================
 @dp.callback_query(F.data == "adm_stats")
 async def adm_stats_cb(cb: CallbackQuery):
     if cb.from_user.id not in ADMIN_IDS:
@@ -1151,10 +1173,10 @@ async def wl_add_cb(cb: CallbackQuery, state: FSMContext):
         return
     await state.set_state(States.wl_add_id)
     await cb.message.answer(
-        "➕ <b>ADD USER</b>\n{LINE}\n\n"
-        "Send the <b>user ID</b> (e.g. <code>123456789</code>)\n"
-        "↪️ or simply <b>forward</b> a message from that user\n\n"
-        "<i>❔ /cancel — exit</i>".replace("{LINE}", LINE), parse_mode="HTML")
+        f"➕ <b>ADD USER</b>\n{LINE}\n\n"
+        f"Send the <b>user ID</b> (e.g. <code>123456789</code>)\n"
+        f"↪️ or simply <b>forward</b> a message from that user\n\n"
+        f"<i>❔ /cancel — exit · /panel — back to panel</i>", parse_mode="HTML")
     await cb.answer()
 
 
@@ -1165,7 +1187,6 @@ async def wl_add_id_run(msg: Message, state: FSMContext):
     uid = None
     name = ""
 
-    # Forwarded message → grab the original sender
     if msg.forward_from:
         uid = msg.forward_from.id
         name = msg.forward_from.first_name or ""
@@ -1192,7 +1213,8 @@ async def wl_add_id_run(msg: Message, state: FSMContext):
             try:
                 uid = int(text)
             except ValueError:
-                await msg.answer("❌ Not a valid ID. Send a number or forward a message.")
+                await msg.answer("❌ Not a valid ID. Send a number or forward a message. "
+                                 "(or /cancel)")
                 return
 
     await state.update_data(wl_target=uid, wl_name=name)
@@ -1207,7 +1229,7 @@ async def wl_add_id_run(msg: Message, state: FSMContext):
         f"    <code>10080</code> = 7 days\n"
         f"    <code>43200</code> = 30 days\n\n"
         f"♾️ Or send <code>perm</code> for permanent access\n\n"
-        f"<i>❔ /cancel — exit</i>", parse_mode="HTML")
+        f"<i>❔ /cancel — exit · /panel — back to panel</i>", parse_mode="HTML")
 
 
 @dp.message(States.wl_add_dur)
@@ -1219,7 +1241,7 @@ async def wl_add_dur_run(msg: Message, state: FSMContext):
     name = data.get("wl_name", "")
     if uid is None:
         await state.clear()
-        await msg.answer("⚠️ Session lost. Start again via /panel.")
+        await msg.answer("⚠️ Session lost. Open /panel again.")
         return
 
     text = (msg.text or "").strip().lower()
@@ -1234,8 +1256,6 @@ async def wl_add_dur_run(msg: Message, state: FSMContext):
                 raise ValueError
             expires_at = (datetime.utcnow() + timedelta(minutes=minutes)
                           ).isoformat() if minutes > 0 else None
-            if minutes == 0:
-                expires_at = None
         except ValueError:
             await msg.answer("❌ Invalid. Send minutes (e.g. <code>1440</code>) or <code>perm</code>.",
                              parse_mode="HTML")
@@ -1272,8 +1292,9 @@ async def wl_remove_cb(cb: CallbackQuery, state: FSMContext):
         return
     await state.set_state(States.wl_remove)
     await cb.message.answer(
-        "➖ <b>REMOVE USER</b>\n{LINE}\n\n"
-        "Send the <b>user ID</b> to remove:\n\n<i>❔ /cancel — exit</i>".replace("{LINE}", LINE),
+        f"➖ <b>REMOVE USER</b>\n{LINE}\n\n"
+        f"Send the <b>user ID</b> to remove:\n\n"
+        f"<i>❔ /cancel — exit · /panel — back to panel</i>",
         parse_mode="HTML")
     await cb.answer()
 
@@ -1285,7 +1306,7 @@ async def wl_remove_run(msg: Message, state: FSMContext):
     try:
         uid = int((msg.text or "").strip())
     except ValueError:
-        await msg.answer("❌ Not a valid ID.")
+        await msg.answer("❌ Not a valid ID. (or /cancel)")
         return
     ok = wl_remove(uid)
     await state.clear()
@@ -1359,7 +1380,8 @@ async def adm_ban_cb(cb: CallbackQuery, state: FSMContext):
         await cb.answer("Admin only", show_alert=True)
         return
     await state.set_state(States.ban_id)
-    await cb.message.answer("🚫 <b>BAN</b> — Send the user ID:", parse_mode="HTML")
+    await cb.message.answer("🚫 <b>BAN</b> — Send the user ID:\n\n<i>/cancel — exit</i>",
+                            parse_mode="HTML")
     await cb.answer()
 
 
@@ -1370,7 +1392,7 @@ async def ban_id_handler(msg: Message, state: FSMContext):
     try:
         target = int(msg.text.strip())
     except ValueError:
-        await msg.answer("❌ Invalid ID.")
+        await msg.answer("❌ Invalid ID. (or /cancel)")
         return
     await state.update_data(target=target)
     await state.set_state(States.ban_duration)
@@ -1388,7 +1410,7 @@ async def ban_dur_handler(msg: Message, state: FSMContext):
         if minutes <= 0:
             raise ValueError
     except ValueError:
-        await msg.answer("❌ Invalid duration.")
+        await msg.answer("❌ Invalid duration. (or /cancel)")
         return
     data = await state.get_data()
     target = data.get("target")
@@ -1411,7 +1433,8 @@ async def adm_unban_cb(cb: CallbackQuery, state: FSMContext):
         await cb.answer("Admin only", show_alert=True)
         return
     await state.set_state(States.unban_id)
-    await cb.message.answer("✅ <b>UNBAN</b> — Send the user ID:", parse_mode="HTML")
+    await cb.message.answer("✅ <b>UNBAN</b> — Send the user ID:\n\n<i>/cancel — exit</i>",
+                            parse_mode="HTML")
     await cb.answer()
 
 
@@ -1422,7 +1445,7 @@ async def unban_handler(msg: Message, state: FSMContext):
     try:
         target = int(msg.text.strip())
     except ValueError:
-        await msg.answer("❌ Invalid ID.")
+        await msg.answer("❌ Invalid ID. (or /cancel)")
         return
     unban_user(target)
     await state.clear()
@@ -1440,7 +1463,8 @@ async def adm_msg_cb(cb: CallbackQuery, state: FSMContext):
         await cb.answer("Admin only", show_alert=True)
         return
     await state.set_state(States.broadcast_msg)
-    await cb.message.answer("📢 <b>BROADCAST</b> — Write the message:", parse_mode="HTML")
+    await cb.message.answer("📢 <b>BROADCAST</b> — Write the message:\n\n<i>/cancel — exit</i>",
+                            parse_mode="HTML")
     await cb.answer()
 
 
@@ -1506,17 +1530,32 @@ async def fallback(msg: Message):
 
 async def main():
     await asyncio.to_thread(init_db)
-    # clean expired whitelist entries at startup
     removed = await asyncio.to_thread(wl_cleanup_expired)
     if removed:
         log.info(f"🧹 Removed {removed} expired whitelist entries at startup")
+
     await bot.delete_webhook(drop_pending_updates=True)
     me = await bot.get_me()
     log.info(f"🚀 Bot started as @{me.username}")
+    log.info(f"   Admins: {ADMIN_IDS}")
     log.info(f"   Required channels: {REQUIRED_CHANNELS}")
     log.info(f"   Whitelist mode: {'ON' if WHITELIST_MODE else 'OFF'} "
              f"({wl_count()} approved users)")
     log.info(f"   Checkers: null-sender SMTP + text detection | port(s): {MX_PORTS}")
+
+    # ⭐ notify admins that the bot is online (proves admin delivery works)
+    for admin_id in ADMIN_IDS:
+        try:
+            await admin_bot.send_message(
+                admin_id,
+                f"🚀 <b>BOT ONLINE</b>\n{LINE}\n"
+                f"🤖 @{me.username} is running 24/7 on this device.\n"
+                f"👑 You are an admin — send /panel any time.",
+                parse_mode="HTML")
+        except Exception as e:
+            log.warning(f"Could not notify admin {admin_id}: {e} "
+                        f"(admin must send /start to the bot first)")
+
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
