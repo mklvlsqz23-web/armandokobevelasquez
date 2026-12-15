@@ -90,7 +90,7 @@ KNOWN_MX = {
     "telegmail.com": "mx.telegmail.com",
 }
 
-MX_PORTS = [587]
+MX_PORTS = [25]
 SMTP_TIMEOUT = 8
 SMTP_HELO = "mx.checker.in"
 MX_CACHE_TTL = 3600
